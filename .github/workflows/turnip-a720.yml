@@ -1,0 +1,151 @@
+name: Turnip Adreno 720
+
+on:
+  workflow_dispatch:
+    inputs:
+      gmem:
+        description: "Jadikan TU_DEBUG=gmem sebagai default"
+        type: boolean
+        default: true
+      container:
+        description: "Build juga versi Linux container (Termux/proot)"
+        type: boolean
+        default: false
+
+jobs:
+  android:
+    name: AdrenoTools (Android)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Siapkan source
+        run: |
+          if [ ! -f meson.build ]; then
+            unzip -q ./mesa-for-android-container-*.zip -d /tmp/x
+            cp -a /tmp/x/*/. .
+          fi
+          test -f meson.build
+
+      - name: Dependensi
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build flex bison glslang-tools patchelf zip
+          pip install --break-system-packages 'meson>=1.7' mako pyyaml packaging
+
+      - name: Patch gmem
+        if: inputs.gmem
+        run: |
+          f=src/freedreno/vulkan/tu_util.cc
+          sed -i 's|parse_debug_string(os_get_option("TU_DEBUG"), tu_debug_options)|parse_debug_string(os_get_option("TU_DEBUG") ? os_get_option("TU_DEBUG") : "gmem", tu_debug_options)|' $f
+          grep -q ': "gmem", tu_debug_options' $f
+
+      - name: Cross file
+        run: |
+          BIN=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          cat > android.ini <<INI
+          [binaries]
+          ar = '$BIN/llvm-ar'
+          c = '$BIN/aarch64-linux-android34-clang'
+          cpp = ['$BIN/aarch64-linux-android34-clang++', '-static-libstdc++']
+          c_ld = 'lld'
+          cpp_ld = 'lld'
+          strip = '$BIN/llvm-strip'
+          pkg-config = '/bin/false'
+
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'armv8'
+          endian = 'little'
+          INI
+
+      - name: Build
+        run: |
+          meson setup build --cross-file android.ini \
+            -Dbuildtype=release -Dstrip=true \
+            -Dplatforms=android -Dplatform-sdk-version=34 -Dandroid-stub=true \
+            -Dandroid-libbacktrace=disabled \
+            -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl \
+            -Dgallium-drivers= -Dopengl=false -Degl=disabled -Dgbm=disabled \
+            -Dglx=disabled -Dllvm=disabled -Dzstd=disabled -Dxmlconfig=disabled \
+            -Dvideo-codecs= -Dvulkan-layers= \
+            --prefix=$PWD/out --libdir=lib
+          ninja -C build install
+
+      - name: Paket AdrenoTools
+        run: |
+          mkdir pkg
+          cp out/lib/libvulkan_freedreno.so pkg/
+          VER=$(head -n1 VERSION)
+          cat > pkg/meta.json <<JSON
+          {
+            "schemaVersion": 1,
+            "name": "Turnip A720 $VER",
+            "description": "Mesa Turnip untuk Adreno 720 (KGSL)",
+            "author": "custom",
+            "packageVersion": "${{ github.run_number }}",
+            "vendor": "Mesa",
+            "driverVersion": "$VER",
+            "minApi": 28,
+            "libraryName": "libvulkan_freedreno.so"
+          }
+          JSON
+          cd pkg && zip -r ../Turnip-A720-${{ github.run_number }}.zip .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Turnip-A720-AdrenoTools
+          path: Turnip-A720-*.zip
+
+      - name: Log jika gagal
+        if: failure()
+        run: tail -n 100 build/meson-logs/meson-log.txt || true
+
+  container:
+    name: Linux container (arm64)
+    if: inputs.container
+    runs-on: ubuntu-24.04-arm
+    container: debian:trixie
+    steps:
+      - name: Dependensi
+        run: |
+          sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources
+          apt-get update
+          apt-get build-dep -y mesa
+          apt-get install -y git unzip libxfixes-dev libarchive-dev
+
+      - uses: actions/checkout@v4
+
+            - name: Siapkan source
+        run: |
+          if [ ! -f meson.build ]; then
+            git init -q /tmp/mesa
+            git -C /tmp/mesa fetch -q --depth 1 https://github.com/lfdevs/mesa-for-android-container.git cfd685a26dce3646087e224a211accc6f9fc7268
+            git -C /tmp/mesa checkout -q FETCH_HEAD
+            rm -rf /tmp/mesa/.git /tmp/mesa/.github
+            cp -a /tmp/mesa/. .
+          fi
+          test -f meson.build
+
+      - name: Patch gmem
+        if: inputs.gmem
+        run: |
+          f=src/freedreno/vulkan/tu_util.cc
+          sed -i 's|parse_debug_string(os_get_option("TU_DEBUG"), tu_debug_options)|parse_debug_string(os_get_option("TU_DEBUG") ? os_get_option("TU_DEBUG") : "gmem", tu_debug_options)|' $f
+          grep -q ': "gmem", tu_debug_options' $f
+
+      - name: Build
+        run: |
+          meson setup build --prefix=/usr -Dbuildtype=release \
+            -Dplatforms=x11,wayland -Dvulkan-drivers=freedreno \
+            -Dgallium-drivers=freedreno,zink -Dfreedreno-kmds=kgsl \
+            -Dglx=dri -Degl=enabled -Dlibunwind=disabled -Dvalgrind=disabled
+          ninja -C build
+          DESTDIR=/tmp/inst meson install -C build
+          tar -czf turnip-a720-container.tar.gz -C /tmp/inst .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Turnip-A720-container
+          path: turnip-a720-container.tar.gz
