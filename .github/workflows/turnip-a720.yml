@@ -45,12 +45,12 @@ jobs:
 
       - name: Cross file
         run: |
-          BIN=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          BIN=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
           cat > android.ini <<INI
           [binaries]
           ar = '$BIN/llvm-ar'
           c = '$BIN/aarch64-linux-android34-clang'
-          cpp = ['$BIN/aarch64-linux-android34-clang++', '-static-libstdc++']
+          cpp = ['$BIN/aarch64-linux-android34-clang++', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
           c_ld = 'lld'
           cpp_ld = 'lld'
           strip = '$BIN/llvm-strip'
@@ -103,7 +103,9 @@ jobs:
 
       - name: Log jika gagal
         if: failure()
-        run: tail -n 100 build/meson-logs/meson-log.txt || true
+        run: |
+          grep -n -B3 -A3 'error:' build/meson-logs/meson-log.txt | head -n 60 || true
+          tail -n 40 build/meson-logs/meson-log.txt || true
 
   container:
     name: Linux container (arm64)
@@ -126,4 +128,29 @@ jobs:
             git init -q /tmp/mesa
             git -C /tmp/mesa fetch -q --depth 1 https://github.com/lfdevs/mesa-for-android-container.git cfd685a26dce3646087e224a211accc6f9fc7268
             git -C /tmp/mesa checkout -q FETCH_HEAD
-            rm -rf /tmp/mesa/.git /tmp/mesa/
+            rm -rf /tmp/mesa/.git /tmp/mesa/.github
+            cp -a /tmp/mesa/. .
+          fi
+          test -f meson.build
+
+      - name: Patch gmem
+        if: inputs.gmem
+        run: |
+          f=src/freedreno/vulkan/tu_util.cc
+          sed -i 's|parse_debug_string(os_get_option("TU_DEBUG"), tu_debug_options)|parse_debug_string(os_get_option("TU_DEBUG") ? os_get_option("TU_DEBUG") : "gmem", tu_debug_options)|' $f
+          grep -q ': "gmem", tu_debug_options' $f
+
+      - name: Build
+        run: |
+          meson setup build --prefix=/usr -Dbuildtype=release \
+            -Dplatforms=x11,wayland -Dvulkan-drivers=freedreno \
+            -Dgallium-drivers=freedreno,zink -Dfreedreno-kmds=kgsl \
+            -Dglx=dri -Degl=enabled -Dlibunwind=disabled -Dvalgrind=disabled
+          ninja -C build
+          DESTDIR=/tmp/inst meson install -C build
+          tar -czf turnip-a720-container.tar.gz -C /tmp/inst .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Turnip-A720-container
+          path: turnip-a720-container.tar.gz
