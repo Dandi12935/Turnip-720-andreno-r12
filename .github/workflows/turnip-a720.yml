@@ -117,12 +117,16 @@ jobs:
 
       - uses: actions/checkout@v4
 
-      - name: Siapkan source
+            - name: Siapkan source
         run: |
           if [ ! -f meson.build ]; then
-            unzip -q ./mesa-for-android-container-*.zip -d /tmp/x
-            cp -a /tmp/x/*/. .
+            git init -q /tmp/mesa
+            git -C /tmp/mesa fetch -q --depth 1 https://github.com/lfdevs/mesa-for-android-container.git cfd685a26dce3646087e224a211accc6f9fc7268
+            git -C /tmp/mesa checkout -q FETCH_HEAD
+            rm -rf /tmp/mesa/.git /tmp/mesa/.github
+            cp -a /tmp/mesa/. .
           fi
+          test -f meson.build
 
       - name: Patch gmem
         if: inputs.gmem
